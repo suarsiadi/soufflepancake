@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../db');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
 const { upload, saveWebp, removeUpload } = require('../middleware/upload');
+const { parseLatitude, parseLongitude, toLatLngWkt } = require('../utils/coordinates');
 
 const router = express.Router();
 const allowedStatuses = ['Menunggu Verifikasi', 'Diproses', 'Selesai', 'Ditolak'];
@@ -72,25 +73,29 @@ router.post('/', verifyToken, upload.single('bukti_transfer'), async (req, res, 
   const outletId = Number(req.body.id_outlet);
   const portions = Number(req.body.jumlah_porsi);
   const variant = String(req.body.varian_pesanan || '').trim();
-  const latitude = Number(req.body.userLat);
-  const longitude = Number(req.body.userLng);
+  const latitude = parseLatitude(req.body.userLat);
+  const longitude = parseLongitude(req.body.userLng);
 
   if (!Number.isInteger(outletId) || outletId < 1 ||
       !Number.isInteger(portions) || portions < 1 || portions > 100 ||
       !variant || variant.length > 150 ||
-      !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
-      !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+      latitude === null ||
+      longitude === null ||
       !req.file) {
     return res.status(400).json({ message: 'Data pesanan, lokasi pengantaran, atau bukti transfer tidak valid.' });
   }
 
   let proofUrl;
   try {
+    // The WKT is latitude/longitude; MariaDB distance points use X/Y = longitude/latitude.
     const [outlets] = await pool.execute(
       `SELECT id_outlet, harga_mulai, stok_harian,
-        ST_Distance_Sphere(lokasi, ST_GeomFromText(?, 4326)) / 1000 AS jarak_km
+        ST_Distance_Sphere(
+          POINT(ST_Y(lokasi), ST_X(lokasi)),
+          POINT(ST_Y(ST_GeomFromText(?, 4326)), ST_X(ST_GeomFromText(?, 4326)))
+        ) / 1000 AS jarak_km
        FROM outlets WHERE id_outlet = ?`,
-      [`POINT(${latitude} ${longitude})`, outletId]
+      [toLatLngWkt(latitude, longitude), toLatLngWkt(latitude, longitude), outletId]
     );
     if (!outlets.length) return res.status(404).json({ message: 'Outlet tidak ditemukan.' });
     if (outlets[0].stok_harian < portions) {

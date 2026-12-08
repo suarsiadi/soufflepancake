@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../db');
 const { verifyToken, verifyAdmin } = require('../middleware/auth');
 const { upload, saveWebp, removeUpload } = require('../middleware/upload');
+const { parseLatitude, parseLongitude, toLatLngWkt } = require('../utils/coordinates');
 
 const router = express.Router();
 const kecamatanList = [
@@ -9,8 +10,8 @@ const kecamatanList = [
 ];
 
 function validOutlet(body) {
-  const latitude = Number(body.latitude);
-  const longitude = Number(body.longitude);
+  const latitude = parseLatitude(body.latitude);
+  const longitude = parseLongitude(body.longitude);
   return Boolean(
     body.nama_outlet && String(body.nama_outlet).length <= 120 &&
     kecamatanList.includes(body.kecamatan) &&
@@ -19,8 +20,8 @@ function validOutlet(body) {
     body.jam_operasional && String(body.jam_operasional).length <= 50 &&
     Number.isInteger(Number(body.stok_harian)) && Number(body.stok_harian) >= 0 && Number(body.stok_harian) <= 2147483647 &&
     body.kontak_wa && String(body.kontak_wa).length <= 20 &&
-    Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
-    Number.isFinite(longitude) && longitude >= -180 && longitude <= 180
+    latitude !== null &&
+    longitude !== null
   );
 }
 
@@ -34,29 +35,36 @@ function outletValues(body) {
     String(body.jam_operasional).trim(),
     Number(body.stok_harian),
     String(body.kontak_wa).trim(),
-    Number(body.latitude),
-    Number(body.longitude),
-    `POINT(${Number(body.latitude)} ${Number(body.longitude)})`
+    parseLatitude(body.latitude),
+    parseLongitude(body.longitude),
+    toLatLngWkt(parseLatitude(body.latitude), parseLongitude(body.longitude))
   ];
 }
 
 router.get('/', async (req, res, next) => {
   const { kecamatan, search, userLat, userLng } = req.query;
   const hasUserLocation = userLat !== undefined || userLng !== undefined;
+  const latitude = parseLatitude(userLat);
+  const longitude = parseLongitude(userLng);
   if (kecamatan && !kecamatanList.includes(kecamatan)) {
     return res.status(400).json({ message: 'Filter kecamatan tidak valid.' });
   }
-  if (hasUserLocation &&
-      (!Number.isFinite(Number(userLat)) || Number(userLat) < -90 || Number(userLat) > 90 ||
-       !Number.isFinite(Number(userLng)) || Number(userLng) < -180 || Number(userLng) > 180)) {
+  if (hasUserLocation && (latitude === null || longitude === null)) {
     return res.status(400).json({ message: 'Koordinat pengguna tidak valid.' });
   }
 
+  // Stored WKT is latitude/longitude; MariaDB distance points use X/Y = longitude/latitude.
   const distanceSelect = hasUserLocation
-    ? ', ST_Distance_Sphere(lokasi, ST_GeomFromText(?, 4326)) / 1000 AS jarak_km'
+    ? `, ST_Distance_Sphere(
+        POINT(ST_Y(lokasi), ST_X(lokasi)),
+        POINT(ST_Y(ST_GeomFromText(?, 4326)), ST_X(ST_GeomFromText(?, 4326)))
+      ) / 1000 AS jarak_km`
     : ', NULL AS jarak_km';
   const parameters = [];
-  if (hasUserLocation) parameters.push(`POINT(${Number(userLat)} ${Number(userLng)})`);
+  if (hasUserLocation) {
+    const userLocationWkt = toLatLngWkt(latitude, longitude);
+    parameters.push(userLocationWkt, userLocationWkt);
+  }
 
   let sql = `SELECT id_outlet, nama_outlet, kecamatan, alamat, varian_unggulan,
     harga_mulai, jam_operasional, stok_harian, kontak_wa, foto_url,

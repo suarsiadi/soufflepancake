@@ -3,6 +3,22 @@ import { CircleMarker, MapContainer, Marker, TileLayer, useMap, useMapEvents } f
 import L from 'leaflet';
 
 const initialCenter = [-2.1316, 106.1169];
+
+function toLatLng(latitude, longitude) {
+  if (latitude === null || latitude === undefined || longitude === null || longitude === undefined ||
+      String(latitude).trim() === '' || String(longitude).trim() === '') {
+    return null;
+  }
+
+  const lat = Number(latitude);
+  const lng = Number(longitude);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+      !Number.isFinite(lng) || lng < -180 || lng > 180) {
+    return null;
+  }
+  return [lat, lng];
+}
+
 const activeMarker = L.divIcon({
   className: 'custom-marker',
   html: '<span class="marker-pin marker-pin-active"></span>',
@@ -19,7 +35,8 @@ const regularMarker = L.divIcon({
 function MapFlyTo({ target }) {
   const map = useMap();
   useEffect(() => {
-    if (target) map.flyTo([Number(target.latitude), Number(target.longitude)], 16, { duration: 0.75 });
+    const position = target && toLatLng(target.latitude, target.longitude);
+    if (position) map.flyTo(position, 16, { duration: 0.75 });
   }, [map, target]);
   return null;
 }
@@ -34,6 +51,13 @@ function MapClick({ onPick }) {
 }
 
 export default function MapView({ outlets = [], selected, onSelect, picker = false, onPick, userLocation, className = '' }) {
+  const selectedPosition = selected && toLatLng(selected.latitude, selected.longitude);
+  const userPosition = userLocation && toLatLng(userLocation.latitude, userLocation.longitude);
+  const outletMarkers = outlets
+    .filter(Boolean)
+    .map((outlet) => ({ outlet, position: toLatLng(outlet.latitude, outlet.longitude) }))
+    .filter(({ position }) => position);
+
   return (
     <MapContainer center={initialCenter} zoom={13} scrollWheelZoom className={`map-canvas ${className}`}>
       <TileLayer
@@ -42,19 +66,19 @@ export default function MapView({ outlets = [], selected, onSelect, picker = fal
       />
       <MapFlyTo target={selected} />
       <MapClick onPick={picker ? onPick : null} />
-      {outlets.map((outlet) => (
+      {outletMarkers.map(({ outlet, position }) => (
         <Marker
           key={outlet.id_outlet}
-          center={[Number(outlet.latitude), Number(outlet.longitude)]}
+          position={position}
           eventHandlers={{ click: () => onSelect && onSelect(outlet) }}
           icon={Number(outlet.id_outlet) === Number(selected?.id_outlet) ? activeMarker : regularMarker}
         />
       ))}
-      {picker && selected && !selected.id_outlet && (
-        <Marker position={[Number(selected.latitude), Number(selected.longitude)]} icon={activeMarker} />
+      {picker && selectedPosition && (
+        <Marker position={selectedPosition} icon={activeMarker} />
       )}
-      {userLocation && (
-        <CircleMarker center={[userLocation.latitude, userLocation.longitude]} radius={7}
+      {userPosition && (
+        <CircleMarker center={userPosition} radius={7}
           pathOptions={{ color: '#ffffff', fillColor: '#3b82f6', fillOpacity: 1, weight: 3 }} />
       )}
     </MapContainer>
